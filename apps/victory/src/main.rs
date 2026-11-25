@@ -18,6 +18,14 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
 
+// D3D12 Agility SDK: Windows 10's in-box D3D12 stops at shader model 6.5, so
+// the runtime loads `D3D12\D3D12Core.dll` next to the exe instead (exported
+// by `build.rs`). The version must match that DLL's `D3D12_SDK_VERSION`.
+#[unsafe(no_mangle)]
+pub static D3D12SDKVersion: u32 = 620;
+#[unsafe(no_mangle)]
+pub static D3D12SDKPath: &u8 = &b".\\D3D12\\\0"[0];
+
 #[derive(Parser)]
 #[command(
     name = "victory",
