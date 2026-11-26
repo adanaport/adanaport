@@ -136,69 +136,6 @@ pub struct RootIndexedView {
     pub shift: u8,
 }
 
-/// What a program reads of the descriptor table of root parameter `slot`:
-/// its 32-byte entries at offsets fixed in the code, or with `whole` any of
-/// them (an offset computed at run time or per lane, a store, a load of a
-/// form not known here). A table with no entry here is read as a whole.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TableReads {
-    pub slot: u8,
-    pub whole: bool,
-    /// In order; none when `whole`.
-    pub entries: Vec<u16>,
-}
-
-/// [`TableReads`] of `p`, whose memory accesses `res` traced to `layout`.
-/// The host makes only those entries of a table it makes for a draw (the
-/// rest of a table of 54 entries, 8 of them read, cost the costliest
-/// draws 2 us an entry).
-pub fn table_reads(p: &Program, layout: &[RootParam], res: &Resources) -> Vec<TableReads> {
-    let mut out: Vec<TableReads> = Vec::new();
-    for &(site, a) in &res.scalar {
-        let Some(param) = layout.get(a.param).filter(|p| p.root == RootType::Table) else {
-            continue;
-        };
-        let at = match out.iter().position(|t| t.slot == param.slot) {
-            Some(at) => at,
-            None => {
-                out.push(TableReads { slot: param.slot, whole: false, entries: Vec::new() });
-                out.len() - 1
-            }
-        };
-        let t = &mut out[at];
-        let dwords: u32 = match p.blocks[site.0].insts[site.1].name().strip_prefix("s_load_dword") {
-            Some("") => 1,
-            Some("x2") => 2,
-            Some("x4") => 4,
-            Some("x8") => 8,
-            Some("x16") => 16,
-            _ => 0,
-        };
-        if a.dynamic.is_some() || dwords == 0 || res.waterfall.loads.contains(&site) {
-            t.whole = true;
-            continue;
-        }
-        // (An offset below the table's start wraps.)
-        let (from, to) = (a.offset / 32, a.offset.wrapping_add(4 * dwords - 1) / 32);
-        if to < from || to >= 1 << 15 {
-            t.whole = true;
-            continue;
-        }
-        for k in from..=to {
-            if !t.entries.contains(&(k as u16)) {
-                t.entries.push(k as u16);
-            }
-        }
-    }
-    for t in &mut out {
-        if t.whole {
-            t.entries.clear();
-        }
-        t.entries.sort_unstable();
-    }
-    out
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Resources {
     /// Every scalar memory access by address (`s_load_*`, `s_store_*`), and
@@ -4176,35 +4113,5 @@ pub(crate) mod tests {
             "guarded join should resolve the immediate sampler from the live arm: {:?}",
             r.descriptors
         );
-    }
-
-    /// `s_mov_b32 s4, s0; s_mov_b32 s5, 0;` then `load` (two dwords), a
-    /// wait and the end.
-    fn table_load(before: &[u32], load: [u32; 2]) -> Program {
-        let mut words = vec![0xBE84_0300u32, 0xBE85_0380];
-        words.extend_from_slice(before);
-        words.extend_from_slice(&load);
-        words.extend_from_slice(&[0xBF8C_C07F, S_ENDPGM]);
-        let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        crate::ir::build(&code, false, 256).unwrap()
-    }
-
-    #[test]
-    fn a_table_read_at_a_fixed_offset_reads_those_entries() {
-        // s_load_dwordx8 s[12:19], s[4:5], 0x40: entry 2.
-        let p = table_load(&[], [0xF40C_0302, 0xFA00_0040]);
-        let layout = [param(Table, 0, 1)];
-        let r = track(&p, &layout, HwStage::Cs, lanes(&p).as_ref()).unwrap();
-        assert_eq!(table_reads(&p, &layout, &r), vec![TableReads { slot: 0, whole: false, entries: vec![2] }]);
-    }
-
-    #[test]
-    fn a_table_read_at_an_offset_computed_reads_all_of_it() {
-        // v_readfirstlane_b32 s6, v0; s_load_dwordx8 s[12:19], s[4:5], s6.
-        let p = table_load(&[0x7E0C_0500], [0xF40C_0302, 0x0C00_0000]);
-        let layout = [param(Table, 0, 1)];
-        let reads = track(&p, &layout, HwStage::Cs, lanes(&p).as_ref()).map(|r| table_reads(&p, &layout, &r));
-        // (Not traced at all is read whole as well.)
-        assert!(reads.is_err() || !reads.unwrap().iter().any(|t| t.slot == 0 && !t.whole));
     }
 }
