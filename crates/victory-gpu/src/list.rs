@@ -203,6 +203,17 @@ impl Detached {
     pub(crate) fn host(&self) -> &crate::host::HostList {
         &self.host
     }
+
+    /// Its submission has run: the dynamic descriptor slots its commands
+    /// name are given back now, not when the list is let go
+    /// (`crate::host::bury_lag` landed flights later), as a list that is
+    /// not detached gives them back ([`tables_done`]). NVIDIA's dynamic
+    /// region is 262,144 slots; held for 64 more submissions they ran out
+    /// whenever lists were kept longer (`VICTORY_THIN`, `VICTORY_ASYNC_SUBMIT`)
+    /// and draws went without their tables (after cool_fox f4b48ad, codec_d).
+    pub(crate) fn release_tables(&mut self) {
+        self._state.tables_done();
+    }
 }
 
 /// A host list that has run and waits to be used again, and the bytes of
