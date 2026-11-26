@@ -1,155 +1,129 @@
-# VIctory on an RX 7900 XTX
+# adanaport
 
-A fork of [VIctory](https://github.com/Marvisak/VIctory), a compatibility layer
-that runs an Xbox Series title natively on Windows from files the user supplies.
+A fork of [VIctory](https://github.com/Marvisak/VIctory), the compatibility layer that runs an
+Xbox Series title natively on Windows from files you supply, made to run well on a mid-range
+NVIDIA card under Windows 10. The goal is a steady 30 fps first, then as much more as the PC
+allows.
 
-## The goal
+We started from avatarmanz's [VIctory-7900XTX](https://github.com/avatarmanz/VIctory-7900XTX).
+That tree is developed on an AMD RX 7900 XTX and takes the "porting, not emulating" route:
+byte-checked patches to the title's renderer so that it behaves the way a PC renderer does,
+instead of the layer watching and copying the console's shared memory every frame. This branch
+is that tree tuned for NVIDIA, plus changes of our own. avatarmanz's README is kept as
+[README-7900XTX.md](README-7900XTX.md).
 
-**A stable 30 fps or more without ray tracing, then as high a frame rate and as
-low frame times as the PC allows**, on an AMD RX 7900 XTX first and on PCs with
-32 GB (later 16 GB) of RAM.
-
-The way there is **porting, not emulating**: patching the title's renderer so it
-behaves the way a PC renderer does, rather than having the layer watch and copy
-the console's shared memory every frame. Shaders are translated ahead of time
-into a versioned store that is kept between builds. Ray tracing stays optional
-and off by default. The picture comes after the frame rate: texture pop-in and
-lighting that is too bright or too dark when walking indoors are next in line.
-
-**This repository contains no game files, code or assets.** You need your own
-copy of the game. It is not affiliated with or endorsed by the game's developer
-or publisher.
+**This repository contains no game files or assets.** You need your own copy of the game. It
+is not affiliated with or endorsed by the game's developer or publisher.
 
 ## Where it stands (2026-11-26)
 
-Tested on one machine only: Windows 11, Intel i9-12900K, 64 GB RAM, Radeon
-RX 7900 XTX, ray tracing off.
+Tested on one machine: Windows 10 Pro 22H2, Ryzen 5 7500F (6 cores), 32 GB of RAM, GeForce RTX
+4070 SUPER 12 GB, ray tracing off. Every number below comes from the same place: the opening
+scene in front of the cell window, Series S profile, the same save, the median over 55 seconds
+in the scene.
 
-| | |
-|---|---|
-| City street, Series S profile, renderer patches 1, 2, 5, 6 and 7 on | about 45 ms a frame (about 22 fps, 44.9 ms in run merge-5) |
-| Same, patches 1, 2, 5 and 6 | 45.6 ms, p95 47 ms |
-| Same, patches 1, 2 and 5 | 47.3 ms (about 21 fps), p95 49 ms |
-| Series X profile, patches 1+2 | about 53 ms (about 19 fps) |
-| Same scene before the patches | 57-75 ms (13-17 fps) |
-| Shaders the title uses that translate | all of them (25,790 of 25,985; the rest are unused geometry shaders) |
-| Memory | about 30 GB of private memory, 10.5 GB of VRAM: **64 GB of RAM recommended** for now |
+| Build | Driver's background compiling | fps | ms a frame |
+|---|---|---|---|
+| This branch, renderer patches 1, 2, 5, 6 and 7 on | off | 18.0 | 55.6 |
+| This branch, patches off | off | 17.8 | 56.1 |
+| The tree we started from (avatarmanz's 0a43566, with our changes) | off | 17.2 | 58.3 |
+| The tree we started from | on, idle in that run | 18.5 | 53.9 |
 
-It started at 280 ms a frame in the same scenes three days earlier. What sets
-the frame now is the one thread that submits the title's work to the card
-(about 40 ms); the card itself needs about 36 ms and now waits about 7 ms a frame with nothing queued.
+The title asks for a frame every 33.3 ms, so about 20 ms a frame are still to be found.
 
-### Renderer patches (off by default while they are tested)
+The second column needs explaining. NVIDIA's driver recompiles shaders in the background, on its
+own schedule, often minutes into a run. While it does, three cores are busy and the frame rate
+drops to about 16. `VICTORY_D3D12_BACKGROUND=0` turns that off (Windows needs Developer Mode for
+it), which makes runs comparable with each other. It also costs about 1.3 fps and draws hair too
+bright (see "Known problems"), so we measure with it and play without it.
 
-| Switch | What it does |
-|---|---|
-| `VICTORY_PORT_CONSTANTS=1` | The title's 174 MB constants heap is read by the card where the title writes it: no uploads, no fills |
-| `VICTORY_PORT_DESCRIPTORS=1` | The title's descriptor-table stores are patched (byte-checked) to report the slots they write, instead of a scan of ~600,000 slots a frame |
-| `VICTORY_PORT_CBV=1` | Translated shaders read constant buffers in place as raw bytes (~22,000 fills a frame to none; -4.7 ms) |
-| `VICTORY_PORT_GUARD=1` | The write guards' lock is shared by faults and refreshes, with a claim per 64 KiB block; the submission's planning runs beside it (title threads' waits 29 ms to ~2 ms a frame; -2 ms) |
-| `VICTORY_PORT_JOURNAL=1` | The heaps' records are asked for at the title's submit, and the journal's notes are split into 64 parts with locks of their own (the submit thread's waits ~5 ms + 1 ms to ~0.3 ms; -1 to -3 ms) |
+## What we found on NVIDIA
 
-### Other switches
+avatarmanz's renderer patches were measured on a CPU-bound AMD machine. Here they hardly move the
+frame rate, each for a different reason.
 
-| Switch | What it does |
-|---|---|
-| `--console series-s` | The Series S profile: 1080p output, about 5 ms faster, a softer picture |
-| `VICTORY_OUTPUT=1920x1080` | The title renders to that output size itself (Series X profile; about 16 ms less card time) |
-| `VICTORY_FRAME_INTERVAL_MS=16.667` | Lets the title go above 30 fps (menus and videos reach 60; the game's clock stays right) |
-| `VICTORY_AMBIENT_SETTLE` | How fast light settles after walking indoors (on by default, `250,3`; `0` turns it off) |
-| `VICTORY_TEXTURE_STORE=1` | Converted textures kept between runs (about 8 ms a frame for now: off) |
+**Patch 5** (`VICTORY_PORT_CBV`) has shaders read constant buffers through a raw twin of every
+view slot, which needs view heaps of 2^22 descriptors. NVIDIA allows 1,000,000, so the patch
+falls back to copying, as before, without saying so.
 
-What is known to be wrong:
+**Patch 1** (`VICTORY_PORT_CONSTANTS`) leaves the title's 174 MB buffer of constants and skinned
+vertices in the PC's memory and has the card read and write it there over PCIe. It takes about
+5 ms a frame off the CPU and puts about 15 ms on the card, which then sets the frame: 85-97%
+busy, against 60-67% without the patch.
 
-- Trees, signs and far objects flicker in the distance in some places.
-- Lighting is too bright or too dark after walking indoors, until the title has
-  run for a while; rooms with little direct light are too dark without `-RayTracing`.
-- Textures of what just came into view appear late while the title streams.
-- The first run of a new build stutters while the driver makes pipelines
-  (`victory warm` makes them ahead).
-- Recording a frame in the world makes the title's own watchdog end it.
+**Patches 2, 6 and 7** work and cost little, but the frame was not waiting on what they remove.
+
+A change in avatarmanz's tree (b68e65e) gives each structured buffer view that does not start on
+16 bytes a copy of its own bytes when the host has no raw twins, which means on NVIDIA. In this
+scene that came to about 360 new buffers a frame, made under one lock the title's recording
+threads queued for, and 5.5 fps. `VICTORY_VIEW_BYTES_TWINLESS=0` turns it off. It stays on by
+default, as upstream has it.
+
+The process uses about 24 GB of memory, so 32 GB of RAM is tight: with a browser open, Windows
+started paging during our first run.
+
+## What this branch changes
+
+- Windows 10: the D3D12 Agility SDK is loaded from `D3D12\` next to the executable
+  (`D3D12SDKVersion` 620). Windows 10's own D3D12 stops at shader model 6.5.
+- On cards with 10-12 GB every title buffer from 64 KiB on gets a copy in the card's memory. In
+  the scene above that is worth about 4 fps (14.4 without it).
+- `XMemAllocDefault` blocks of 1 MiB and more are write-watched title memory, so only the pages
+  the title wrote are sent to the card, not the whole block at every refresh.
+- Of the copies in the card's memory, only those touched since are looked at for changes.
+- Lists give their dynamic descriptor slots back as soon as their submission has landed (from
+  codec_d's cool_fox).
+- A translator fix for a guarded access at a join (from cool_fox). The cell window's glass is
+  back.
+- The `VICTORY_VIEW_BYTES_TWINLESS` switch described above.
 
 ## How to run it
 
-You need Windows 10/11 x64, a CPU with AVX2, a Direct3D 12 GPU with shader
-model 6.6 and mesh shaders, Rust (the toolchain is pinned), the MSVC build
-tools, and your own dump of the title.
+You need Windows 10 or 11 x64, a CPU with AVX2, a Direct3D 12 GPU with shader model 6.6 and mesh
+shaders, Rust (the toolchain is pinned), the MSVC build tools, and your own dump of the game.
+
+On Windows 10, put `D3D12Core.dll` and `d3d12SDKLayers.dll` of the Agility SDK release whose
+`D3D12SDKVersion` is 620 (the value in `apps/victory/src/main.rs`) into `target\diag\D3D12\`.
+Without them the system's own D3D12 is used and nothing that needs shader model 6.6 runs.
 
 ```powershell
-git clone https://github.com/avatarmanz/VIctory-7900XTX
-cd VIctory-7900XTX
 copy victory.example.toml victory.toml      # then set your paths, outside this folder
 cargo build --locked --profile diag -p victory --features diagnostics
-scripts\play.ps1 -Exe <path of your copy's executable>
+target\diag\victory.exe shaders             # every shader translated, about 3 minutes
 ```
 
-`scripts\play.ps1 -Safe` leaves out the newest, faster ways; try it first when
-something is wrong. `-RayTracing` turns the title's ray-traced indirect light on.
+`VICTORY_PORT_CBV` changes how shaders are translated, so run `shaders` with the value you will
+play with. After a run with `VICTORY_PIPELINE_BOOK=1`, `target\diag\victory.exe warm --used`
+has the driver make the pipelines that run drew with before the next run needs them (about 5
+minutes, with the same `VICTORY_PORT_CBV` again).
 
-On a hybrid-graphics PC, the runtime and offline pipeline checks prefer a
-high-performance adapter with Shader Model 6.6. The runtime logs its adapter
-name, PCI vendor and device IDs, and dedicated VRAM. Set
-`VICTORY_D3D12_ADAPTER` to a zero-based DXGI index or part of the adapter's
-name to select it explicitly. With the launcher, pass
-`-More @{VICTORY_D3D12_ADAPTER='NVIDIA'}`.
-
-Before the first run, ahead of time (both can be stopped and go on later):
+To play:
 
 ```powershell
-target\diag\victory.exe shaders <the shader archives>   # every shader translated, minutes
-target\diag\victory.exe warm --used                     # pipelines earlier runs drew with, for a new driver or build
+scripts\play.ps1 -Exe <your copy's executable> -More @{VICTORY_THIN='0'; VICTORY_VIEW_BYTES_TWINLESS='0'}
 ```
 
-Commands, debugging switches and upstream's own description:
-[docs/README-fxceless.md](docs/README-fxceless.md). Every `VICTORY_...` switch is
-described in a comment where it is read.
+`play.ps1` turns `VICTORY_THIN` on, and on NVIDIA it was slower (17.0 against 18.9 fps). It
+also starts the Series X profile; the numbers above are from `--console series-s`, which the
+script does not pass yet.
 
-## What is different here
+## Known problems
 
-In short; the reasons and the measurements are in [docs/findings.md](docs/findings.md).
+- With `VICTORY_D3D12_BACKGROUND=0` hair is drawn too bright and the scene too warm, on this
+  branch and on the tree we started from. The driver's first compile of some translated shader
+  draws differently from its background recompile, which points at undefined behaviour in a
+  translation. Not found yet.
+- From upstream: far objects flicker in places, the light is wrong for a while after walking
+  indoors, textures of what just came into view appear late, and the first run of a new build
+  stutters while the driver makes pipelines.
 
-- **List calls are written down, not carried out, on the title's threads**
-  (`VICTORY_THIN`): eight threads of ours translate them.
-- **Submissions are prepared by a thread of ours and joined**
-  (`VICTORY_ASYNC_SUBMIT`, `VICTORY_JOIN_PARTS`), with what can be spread over
-  threads spread: refreshes, compares (AVX2), descriptor records, landings.
-- **What shaders wrote comes back beside the write guards**, by the dwords that
-  changed, on a thread of its own (`VICTORY_RELAY`, `VICTORY_LAND`).
-- **Buffer fills that need bytes still on the card are done on the card**
-  (`VICTORY_CARD_STEPS`) instead of waiting for it.
-- **The title's writes are caught more cheaply**: one view opened at a fault,
-  blocks that rest, places in the title's code that look before they write.
-- **Textures go up on a copy queue of their own** and a slot shows one only after
-  its upload ran, which also ended a device loss that came every 15 minutes or so.
-- **Boats float**: textures that shaders write and the title's CPU reads go back
-  to title memory (from fxceless and Geckomacabre, on by default here).
-- **Frame record and replay** with per-pass times and shader variants compared
-  turn by turn ([docs/replay.md](docs/replay.md)).
+## Thanks
 
-## Credits
-
-This is a tree of other people's work with more on top. The history is kept, and
-commits taken from elsewhere name the commit and its author.
-
-- **[VIctory](https://github.com/Marvisak/VIctory)** by Marvisak and its
-  contributors: the loader, the runtime services, the Direct3D 12 back end and
-  the shader recompiler.
-- **[fxceless/victory-fork](https://github.com/fxceless/victory-fork)**: the fork
-  this one started from, and the people whose pull requests it carries.
-- **[DexNom/VIctory](https://github.com/DexNom/VIctory)**: ray tracing fixes,
-  cube gradients, sparse textures.
-- **[Belobug/VIctory-Belobug-AMD](https://github.com/Belobug/VIctory-Belobug-AMD)**:
-  the ambient light idea, pipeline workers, and work by romainhedouin.
-- **[FQY55kai/ZJOU-VICTORY](https://github.com/FQY55kai/ZJOU-VICTORY)**.
-- **[myokex/victory-amd](https://github.com/myokex/victory-amd)**: the guard over
-  every view of a page (with Spexivus, joroyt and tightfall), and Joshua Odom's
-  reads into title memory.
-- **Geckomacabre** and **cxy0072019-sketch**: the texture read-back.
-- **[XCL](https://github.com/ivall/xcl)** (GPL-2.0-only) was read for how the same
-  title behaves under another layer; no code of it is here.
-- This fork's changes were made with [Claude Code](https://claude.com/claude-code).
+[VIctory](https://github.com/Marvisak/VIctory) and everyone who works on it; avatarmanz, whose
+tree this one is built on; codec_d, whose [cool_fox](https://git.ctag-cf.com/qualk/cool_fox)
+the slot release and the translator fix above come from; gomeaw, for the NVIDIA work in
+avatarmanz's tree.
 
 ## License
 
-GPL-3.0-or-later, as VIctory. See [LICENSE](LICENSE); the one file that is not
-covered is named in [docs/asset-policy.md](docs/asset-policy.md).
+GPL-3.0, as upstream ([LICENSE](LICENSE)).
