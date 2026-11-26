@@ -28,8 +28,10 @@ if ($Safe) {
 # NVIDIA (this branch): no per-view byte copies without raw twins; no background shader recompiles (needs
 # Developer Mode; with VICTORY_PORT_CBV_SLOT the first compile draws right); renderer ports 2, 5 (through the
 # tables' own slots), 6 and 7. Run `shaders` and `warm --used` with the same VICTORY_PORT_CBV* values.
-$settings.VICTORY_VIEW_BYTES_TWINLESS = '0'; $settings.VICTORY_D3D12_BACKGROUND = '0'
+# -Safe keeps background compiling: without the slots the first compile draws hair too bright.
+$settings.VICTORY_VIEW_BYTES_TWINLESS = '0'
 if (-not $Safe) {
+    $settings.VICTORY_D3D12_BACKGROUND = '0'
     $settings.VICTORY_PORT_DESCRIPTORS = '1'; $settings.VICTORY_PORT_CBV = '1'; $settings.VICTORY_PORT_CBV_SLOT = '1'
     $settings.VICTORY_PORT_GUARD = '1'; $settings.VICTORY_PORT_JOURNAL = '1'
 }
