@@ -1391,7 +1391,12 @@ fn view_home(
     if stride > 0 {
         probe_view_limit();
     }
-    let has_raw_twins = victory_shader::emit::raw_views() != 0;
+    // `VICTORY_VIEW_BYTES_TWINLESS=0`: on a host without raw twins (NVIDIA's
+    // heaps of 1,000,000 views) a structured view off 16 bytes stays on its
+    // buffer's copy, as before b68e65e, instead of a copy of its own bytes:
+    // in the prison scene 2,500 askings and ~360 buffers made a frame under
+    // `shadow::exact`'s lock, 5.5 fps instead of 13.7 (RTX 4070 SUPER).
+    let has_raw_twins = victory_shader::emit::raw_views() != 0 || !crate::toggled!("VICTORY_VIEW_BYTES_TWINLESS");
     if !off_elements(offset, stride, raw, element, has_raw_twins) {
         return shadow;
     }
