@@ -236,7 +236,14 @@ fn card_limits() -> (u64, u64) {
         // buffer. Copies under 1 MiB are nearly all there are and few bytes;
         // in the PC's memory every load, store and atomic a shader does on
         // them crosses the bus.
-        if let Some(kib) = std::env::var("VICTORY_CARD_BUFFERS_MIN_KB").ok().and_then(|v| v.trim().parse::<u64>().ok())
+        // On 10-12 GB cards every buffer from 64 KiB by default (with no
+        // size asked for): an RTX 4070 SUPER's prison scene went from 16.3
+        // to 18.7 fps (Series S), the card less busy by a fifth, with 1 GB
+        // of copies on it and 2.7 GB of its budget still free.
+        let mid_card = vram_budget.is_some_and(|b| b > 8 << 30 && b <= 12 << 30);
+        let kib = std::env::var("VICTORY_CARD_BUFFERS_MIN_KB").ok().and_then(|v| v.trim().parse::<u64>().ok());
+        let kib = kib.or((mid_card && env_mb("VICTORY_CARD_BUFFERS_MIN_MB").is_none()).then_some(64));
+        if let Some(kib) = kib
             && kib > 0
         {
             min_bytes = kib << 10;
