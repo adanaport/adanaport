@@ -22,29 +22,42 @@ Tested on one machine: Windows 10 Pro 22H2, Ryzen 5 7500F (6 cores), 32 GB of RA
 scene in front of the cell window, Series S profile, the same save, the median over 55 seconds
 in the scene.
 
-| Build | Driver's background compiling | fps | ms a frame |
-|---|---|---|---|
-| This branch, renderer patches 1, 2, 5, 6 and 7 on | off | 18.0 | 55.6 |
-| This branch, patches off | off | 17.8 | 56.1 |
-| The tree we started from (avatarmanz's 0a43566, with our changes) | off | 17.2 | 58.3 |
-| The tree we started from | on, idle in that run | 18.5 | 53.9 |
+| Settings (driver's background compiling off in all) | fps | ms a frame |
+|---|---|---|
+| As `scripts\play.ps1` starts it: `VICTORY_THIN`, renderer patches 2, 5 (through the tables' own slots), 6 and 7 | 22.3 | 44.8 |
+| The same without `VICTORY_PORT_CBV_SLOT` | 20.8 | 48.2 |
+| The same without `VICTORY_THIN` either | 18.4 | 54.3 |
+| The tree we started from (avatarmanz's 0a43566, with our changes), without `VICTORY_THIN` | 17.2 | 58.3 |
 
-The title asks for a frame every 33.3 ms, so about 20 ms a frame are still to be found.
+The title asks for a frame every 33.3 ms, so about 11 ms a frame are still to be found.
 
-The second column needs explaining. NVIDIA's driver recompiles shaders in the background, on its
+Why background compiling is off: NVIDIA's driver recompiles shaders in the background, on its
 own schedule, often minutes into a run. While it does, three cores are busy and the frame rate
 drops to about 16. `VICTORY_D3D12_BACKGROUND=0` turns that off (Windows needs Developer Mode for
-it), which makes runs comparable with each other. It also costs about 1.3 fps and draws hair too
-bright (see "Known problems"), so we measure with it and play without it.
+it), which makes runs comparable with each other. Without `VICTORY_PORT_CBV_SLOT` it draws hair too
+bright (see "Known problems"); with it the picture is right, so `play.ps1` turns background compiling
+off as well.
 
 ## What we found on NVIDIA
+
+**What holds a frame.** The title records each frame's lists on five threads at once and starts
+the next frame about 5 ms after the slowest of them is done. Without `VICTORY_THIN` the list calls
+are translated inside the title's calls, about 135 ms of processor time a frame; four threads were
+done in about 30 ms and the fifth in 50-55, and that thread spent nearly all of it in our
+translation. Cutting the work of the thread that prepares submissions moved nothing then.
+`VICTORY_THIN` hands the translation to eight threads of ours (it ran the dynamic descriptor slots
+out on the tree we started from; here none are refused) and takes about 6 ms off a frame. Now the
+thread that prepares submissions is the wall, busy for nearly all of the frame, and what is taken
+off it shows.
 
 avatarmanz's renderer patches were measured on a CPU-bound AMD machine. Here they hardly move the
 frame rate, each for a different reason.
 
 **Patch 5** (`VICTORY_PORT_CBV`) has shaders read constant buffers through a raw twin of every
 view slot, which needs view heaps of 2^22 descriptors. NVIDIA allows 1,000,000, so the patch
-falls back to copying, as before, without saying so.
+falls back to copying, as before, without saying so. `VICTORY_PORT_CBV_SLOT=1` (ours) reads a
+constant buffer named by a fixed table entry raw through that entry's own slot instead, where the
+host puts a raw view of the buffer's copy. It takes about 3 ms a frame off the preparing thread.
 
 **Patch 1** (`VICTORY_PORT_CONSTANTS`) leaves the title's 174 MB buffer of constants and skinned
 vertices in the PC's memory and has the card read and write it there over PCIe. It takes about
@@ -76,6 +89,8 @@ started paging during our first run.
 - A translator fix for a guarded access at a join (from cool_fox). The cell window's glass is
   back.
 - The `VICTORY_VIEW_BYTES_TWINLESS` switch described above.
+- `VICTORY_PORT_CBV_SLOT`, described above.
+- `scripts\play.ps1` sets all of the above, and takes `-Console series-s` (the default) or `series-x`.
 
 ## How to run it
 
@@ -92,27 +107,27 @@ cargo build --locked --profile diag -p victory --features diagnostics
 target\diag\victory.exe shaders             # every shader translated, about 3 minutes
 ```
 
-`VICTORY_PORT_CBV` changes how shaders are translated, so run `shaders` with the value you will
-play with. After a run with `VICTORY_PIPELINE_BOOK=1`, `target\diag\victory.exe warm --used`
-has the driver make the pipelines that run drew with before the next run needs them (about 5
-minutes, with the same `VICTORY_PORT_CBV` again).
+`VICTORY_PORT_CBV` and `VICTORY_PORT_CBV_SLOT` change how shaders are translated, so run
+`shaders` with the values you will play with (`play.ps1` uses `1` for both). After a run with
+`VICTORY_PIPELINE_BOOK=1`, `target\diag\victory.exe warm --used` has the driver make the
+pipelines that run drew with before the next run needs them (about 5 minutes, with the same
+values again). Pipelines of a new translation are still made during the first two or three runs.
 
 To play:
 
 ```powershell
-scripts\play.ps1 -Exe <your copy's executable> -More @{VICTORY_THIN='0'; VICTORY_VIEW_BYTES_TWINLESS='0'}
+scripts\play.ps1 -Exe <your copy's executable>
 ```
 
-`play.ps1` turns `VICTORY_THIN` on, and on NVIDIA it was slower (17.0 against 18.9 fps). It
-also starts the Series X profile; the numbers above are from `--console series-s`, which the
-script does not pass yet.
+Background compiling off needs Windows' Developer Mode; without it the driver keeps compiling in
+the background and the frame rate drops while it does.
 
 ## Known problems
 
-- With `VICTORY_D3D12_BACKGROUND=0` hair is drawn too bright and the scene too warm, on this
-  branch and on the tree we started from. The driver's first compile of some translated shader
-  draws differently from its background recompile, which points at undefined behaviour in a
-  translation. Not found yet.
+- With `VICTORY_D3D12_BACKGROUND=0` and without `VICTORY_PORT_CBV_SLOT`, hair is drawn too
+  bright and the scene too warm, on this branch and on the tree we started from. Reading the
+  constant buffers raw through their slots draws it right, so the fault is in the copied path
+  (perhaps a shader reading past a buffer's size). Not found yet.
 - From upstream: far objects flicker in places, the light is wrong for a while after walking
   indoors, textures of what just came into view appear late, and the first run of a new build
   stutters while the driver makes pipelines.
