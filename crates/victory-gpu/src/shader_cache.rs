@@ -24,11 +24,11 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// The encoding of entries ([`encode`]), part of the key.
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 
 use victory_pipeline::{Cache, Converter};
 use victory_shader::emit::{HostShader, StaticSampler, UserData};
-use victory_shader::resource::RootIndexedView;
+use victory_shader::resource::{RootIndexedView, TableReads};
 use victory_shader::{HwStage, RootType};
 
 static CACHE: OnceLock<Cache> = OnceLock::new();
@@ -369,6 +369,14 @@ fn encode(s: &HostShader, source: &str) -> Vec<u8> {
             word(&mut out, value);
         }
     }
+    word(&mut out, s.table_reads.len() as u32);
+    for t in &s.table_reads {
+        word(&mut out, u32::from(t.slot) | u32::from(t.whole) << 8);
+        word(&mut out, t.entries.len() as u32);
+        for &k in &t.entries {
+            word(&mut out, u32::from(k));
+        }
+    }
     out
 }
 
@@ -439,17 +447,29 @@ fn decode(bytes: &[u8]) -> Option<(HostShader, Vec<u8>)> {
             shift: u8::try_from(r.word()?).ok().filter(|&s| s < 32)?,
         });
     }
+    let n = r.word()? as usize;
+    let mut table_reads = Vec::with_capacity(n.min(256));
+    for _ in 0..n {
+        let head = r.word()?;
+        let count = r.word()? as usize;
+        let mut entries = Vec::with_capacity(count.min(1024));
+        for _ in 0..count {
+            entries.push(u16::try_from(r.word()?).ok()?);
+        }
+        table_reads.push(TableReads { slot: head as u8, whole: head >> 8 & 1 != 0, entries });
+    }
     r.0.is_empty().then_some((
         HostShader {
-        stage,
-        dxil,
-        user_data,
-        samplers,
-        static_samplers,
-        root_cbvs,
-        root_srvs,
-        root_uavs,
-        root_indexed_views,
+            stage,
+            dxil,
+            user_data,
+            samplers,
+            static_samplers,
+            root_cbvs,
+            root_srvs,
+            root_uavs,
+            root_indexed_views,
+            table_reads,
         },
         made_by,
     ))
@@ -486,6 +506,10 @@ mod tests {
                 byte_offset: 32,
                 shift: 5,
             }],
+            table_reads: vec![
+                TableReads { slot: 1, whole: false, entries: vec![0, 3] },
+                TableReads { slot: 4, whole: true, entries: Vec::new() },
+            ],
         }
     }
 

@@ -41,10 +41,18 @@ struct TableGroup {
     indexed: Vec<RootIndexedView>,
     // Descriptor number -> first declaration, matching the bind-time search.
     by_descriptor: Vec<(u32, usize)>,
+    /// The entries the code reads at fixed offsets, when that is all it
+    /// reads of the table (`victory_shader::resource::table_reads`); `None`:
+    /// any of them.
+    reads: Option<Vec<u16>>,
 }
 
 impl TablePlan {
-    pub(crate) fn new(used: &[UsedResource], indexed: &[RootIndexedView]) -> Self {
+    pub(crate) fn new(
+        used: &[UsedResource],
+        indexed: &[RootIndexedView],
+        reads: &[victory_shader::resource::TableReads],
+    ) -> Self {
         let mut slots: Vec<_> = used
             .iter()
             .filter(|u| u.root == RootType::Table)
@@ -62,6 +70,7 @@ impl TablePlan {
                 entries: Vec::new(),
                 by_descriptor: Vec::new(),
                 indexed: indexed.iter().filter(|v| v.table_slot == slot).copied().collect(),
+                reads: reads.iter().find(|r| r.slot == slot && !r.whole).map(|r| r.entries.clone()),
             })
             .collect();
         let mut direct = Vec::new();
@@ -3485,7 +3494,26 @@ impl State {
             };
             // Who reads of it, and as what, as far as [`readable`] goes by it.
             let reader = (std::ptr::from_ref(plan) as usize, plan.direct.len(), STORES.get(), TESTED_DEPTH.get().0);
-            if let Some(known) = self.fresh_tables.get_mut(&key) {
+            // The entries the shader can read, if not all: those the code
+            // loads at fixed offsets, with those the title names and those
+            // picked by root constants. The others are not made.
+            let needed: Option<Vec<bool>> = group.reads.as_ref().map(|reads| {
+                let mut needed = vec![false; n as usize];
+                let ks = reads.iter().map(|&k| u32::from(k));
+                for k in ks.chain(entries.iter().map(|u| u.table_offset_dwords / 8)).chain(selected.iter().copied()) {
+                    if let Some(at) = needed.get_mut(k as usize) {
+                        *at = true;
+                    }
+                }
+                needed
+            });
+            // A table made in part serves a reader that needs no more.
+            let covered = self.fresh_tables.get(&key).is_some_and(|known| match (&known.made, &needed) {
+                (None, _) => true,
+                (Some(_), None) => false,
+                (Some(have), Some(need)) => need.iter().zip(have).all(|(n, h)| !*n || *h),
+            });
+            if covered && let Some(known) = self.fresh_tables.get_mut(&key) {
                 let first = known.first;
                 // This reader had it brought up to date, and nothing in the
                 // list changed since: nothing to do again.
@@ -3542,7 +3570,7 @@ impl State {
                 made.push((slot, u32::MAX));
                 continue;
             };
-            self.fresh_tables.insert(key, FreshTable { first, epoch: 0, ready: Vec::new() });
+            self.fresh_tables.insert(key, FreshTable { first, epoch: 0, ready: Vec::new(), made: needed.clone() });
             self.dynamic
                 .push((std::ptr::from_ref(heap) as usize, first, n));
             // The title's own slots of this table: what the draw reads of
@@ -3563,8 +3591,12 @@ impl State {
             }
             let recording = self.recording;
             // The whole range: a shader may index past the entries its
-            // used-resource list names (descriptor arrays).
+            // used-resource list names (descriptor arrays), unless the
+            // translator found it does not (`needed`).
             for k in 0..n {
+                if needed.as_ref().is_some_and(|needed| !needed[k as usize]) {
+                    continue;
+                }
                 let index = first + k;
                 // A view this list has made before: its descriptor copied,
                 // and nothing more if nothing changed in the list since.
@@ -4350,6 +4382,9 @@ struct FreshTable {
     /// tested depth target.
     epoch: u64,
     ready: Vec<((usize, usize, bool, usize), bool)>,
+    /// The entries made, when not all of them were (a shader that reads
+    /// only some, [`victory_shader::resource::table_reads`]).
+    made: Option<Vec<bool>>,
 }
 
 /// Whether a table a list reads again, with nothing changed in the list
