@@ -31,6 +31,10 @@ in the scene.
 
 The title asks for a frame every 33.3 ms, so about 11 ms a frame are still to be found.
 
+Those are medians at one spot. Walking on through the opening area, the frame counter in the window's
+title reads 18-21 fps in the busier rooms and 22-24 in lighter ones, and briefly 26-27 fps in
+places further on. These are readings, not medians, and they were taken while recording the screen.
+
 Why background compiling is off: NVIDIA's driver recompiles shaders in the background, on its
 own schedule, often minutes into a run. While it does, three cores are busy and the frame rate
 drops to about 16. `VICTORY_D3D12_BACKGROUND=0` turns that off (Windows needs Developer Mode for
