@@ -257,6 +257,15 @@ const ALLOC_32BIT: u64 = 1 << 33;
 /// Our block header: the block's size and alignment, just below the
 /// pointer handed out.
 const HEADER: usize = 2 * size_of::<usize>();
+/// Blocks of [`XMemAllocDefault`] from this size on are reservations of
+/// their own, write-watched below 2^40 as the title's other memory
+/// ([`XMemVirtualAlloc`]), not the host heap's. The GPU side copies the
+/// pages the title wrote of watched memory, and all of a buffer in other
+/// memory at every refresh: a 21 MB buffer of the title's twice a frame,
+/// 2.7 ms a frame (prison scene).
+const OWN_FROM: usize = MIB;
+/// The header's size of such a block.
+const OWN: usize = usize::MAX;
 
 fn layout(size: usize, attributes: u64) -> Option<Layout> {
     // An alignment of at least 16 leaves room for the header.
@@ -336,9 +345,23 @@ pub extern "system" fn XMemAllocDefault(size: usize, attributes: u64) -> *mut c_
     let Some(layout) = layout(size, attributes) else {
         return std::ptr::null_mut();
     };
+    // (A reservation starts on 64 KiB: the alignments up to that hold.)
+    if size >= OWN_FROM && layout.align() <= PAGE {
+        let block = XMemVirtualAlloc(std::ptr::null_mut(), layout.size(), MEM_RESERVE | MEM_COMMIT, GRAPHICS, PAGE_READWRITE)
+            .cast::<u8>();
+        if block.is_null() {
+            return block.cast();
+        }
+        // SAFETY: as below.
+        unsafe {
+            let user = block.add(layout.align());
+            user.sub(HEADER).cast::<[usize; 2]>().write([OWN, layout.align()]);
+            return user.cast();
+        }
+    }
     // shortcut: the host heap's addresses lie above 2^40, unlike the
-    // console's; nothing seen builds ray-tracing structures in this memory
-    // (the title uses its GPU heap). Sub-allocate from a
+    // console's; nothing seen builds ray-tracing structures in the small
+    // blocks (the title uses its GPU heap). Sub-allocate from a
     // reservation below 2^40 if one does.
     // SAFETY: the layout has a non-zero size.
     let block = unsafe { alloc(layout) };
@@ -371,6 +394,14 @@ pub extern "system" fn XMemFreeDefault(address: *mut c_void, attributes: u64) {
         }
         let user = address.cast::<u8>();
         let [size, align] = user.sub(HEADER).cast::<[usize; 2]>().read();
+        if size == OWN {
+            // What the GPU side noted of it goes first, as in the title's
+            // own `VirtualFree`.
+            let block = user.sub(align);
+            victory_gpu::title_memory_freed(block as usize, 0);
+            VirtualFree(block.cast(), 0, MEM_RELEASE);
+            return;
+        }
         dealloc(
             user.sub(align),
             Layout::from_size_align_unchecked(size, align),
@@ -2043,6 +2074,38 @@ mod tests {
         let p = XMemAlloc(4096, ALLOC_32BIT);
         assert!(!p.is_null() && (p as usize) < 1 << 32);
         XMemFree(p, ALLOC_32BIT);
+    }
+
+    /// Big blocks are write-watched memory below 2^40, of their own; small
+    /// ones stay in the host heap.
+    #[test]
+    fn big_default_blocks_are_watched() {
+        let attributes = 0x10 << ALIGNMENT_SHIFT | 1 << 29; // 64 KiB, a graphics type
+        let p = XMemAllocDefault(OWN_FROM, attributes);
+        assert!(!p.is_null() && (p as usize) < 1 << 40, "{p:p}");
+        assert_eq!(p as usize % (64 << 10), 0);
+        // SAFETY: `OWN_FROM` bytes were allocated.
+        unsafe { p.cast::<u8>().write_bytes(0xab, OWN_FROM) };
+        let (mut found, mut count, mut granularity) = ([0usize; 512], 512, 0);
+        // SAFETY: room for `count` addresses.
+        let watched = unsafe {
+            windows_sys::Win32::System::Memory::GetWriteWatch(
+                0,
+                p,
+                OWN_FROM,
+                found.as_mut_ptr().cast(),
+                &mut count,
+                &mut granularity,
+            )
+        };
+        assert_eq!((watched, count), (0, OWN_FROM / 4096));
+        let base = query(p).host.AllocationBase;
+        XMemFreeDefault(p, attributes);
+        assert_eq!(query(base).host.State, windows_sys::Win32::System::Memory::MEM_FREE);
+        let small = XMemAllocDefault(OWN_FROM - 1, attributes);
+        // SAFETY: a heap block, its header below it.
+        assert_ne!(unsafe { small.cast::<u8>().sub(HEADER).cast::<usize>().read() }, OWN);
+        XMemFreeDefault(small, attributes);
     }
 
     #[test]
