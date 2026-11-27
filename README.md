@@ -15,7 +15,7 @@ is that tree tuned for NVIDIA, plus changes of our own. avatarmanz's README is k
 **This repository contains no game files or assets.** You need your own copy of the game. It
 is not affiliated with or endorsed by the game's developer or publisher.
 
-## Where it stands (2026-11-26)
+## Where it stands (2026-11-27)
 
 Tested on one machine: Windows 10 Pro 22H2, Ryzen 5 7500F (6 cores), 32 GB of RAM, GeForce RTX
 4070 SUPER 12 GB, ray tracing off. Every number below comes from the same place: the opening
@@ -24,16 +24,15 @@ in the scene.
 
 | Settings (driver's background compiling off in all) | fps | ms a frame |
 |---|---|---|
-| As `scripts\play.ps1` starts it: `VICTORY_THIN`, renderer patches 2, 5 (through the tables' own slots), 6 and 7 | 22.3 | 44.8 |
+| As `scripts\play.ps1` starts it: everything below, plus host copies only shaders use left on the card, the upscaler chain's three shaders translated, translator threads below normal priority | 26.1-27.5 | 36.3-38.3 |
+| Without those three (the play script of 2026-11-26): `VICTORY_THIN`, renderer patches 2, 5 (through the tables' own slots), 6 and 7 | 22.3 | 44.8 |
 | The same without `VICTORY_PORT_CBV_SLOT` | 20.8 | 48.2 |
 | The same without `VICTORY_THIN` either | 18.4 | 54.3 |
 | The tree we started from (avatarmanz's 0a43566, with our changes), without `VICTORY_THIN` | 17.2 | 58.3 |
 
-The title asks for a frame every 33.3 ms, so about 11 ms a frame are still to be found.
-
-Those are medians at one spot. Walking on through the opening area, the frame counter in the window's
-title reads 18-21 fps in the busier rooms and 22-24 in lighter ones, and briefly 26-27 fps in
-places further on. These are readings, not medians, and they were taken while recording the screen.
+Walking about the cell the title holds its own 30 fps cap; in the busier dormitory it runs at 23-26.
+The title asks for a frame every 33.3 ms, so in front of the window about 3-4 ms a frame are still
+to be found.
 
 Why background compiling is off: NVIDIA's driver recompiles shaders in the background, on its
 own schedule, often minutes into a run. While it does, three cores are busy and the frame rate
@@ -70,6 +69,20 @@ busy, against 60-67% without the patch.
 
 **Patches 2, 6 and 7** work and cost little, but the frame was not waiting on what they remove.
 
+**What the card writes, brought back.** A timeline of the frame showed the title waiting about
+six times a frame for values the card writes, and behind each wait the layer fetching what shaders
+wrote back into title memory: the card's copy queue and the landing threads, some 14 ms of the
+frame. Of the ~63 MB fetched a frame, most came from buffers only shaders use: the upscaler
+chain's 21 MB work buffer and six others the title writes once, at the load.
+`VICTORY_LAND_NOT=<lengths>` leaves copies of those lengths on the card (pieces the title sent
+bytes up into within the last 300 frames still come back). That took the frame from 22.7 to
+26.1 fps, with the same pictures and the same draws a frame.
+
+**The upscaler chain.** Three of its shaders were refused ("a lane mask exchanged where not every
+lane runs"), and a fourth waited out a loop on flags they would have set, about 3 ms of the card a
+frame. `VICTORY_WAVE_WIDE_ONLY=<hashes>` (after the fxceless fork's e4245f3) lets the listed
+programs take the wave-wide form.
+
 A change in avatarmanz's tree (b68e65e) gives each structured buffer view that does not start on
 16 bytes a copy of its own bytes when the host has no raw twins, which means on NVIDIA. In this
 scene that came to about 360 new buffers a frame, made under one lock the title's recording
@@ -94,6 +107,12 @@ started paging during our first run.
   back.
 - The `VICTORY_VIEW_BYTES_TWINLESS` switch described above.
 - `VICTORY_PORT_CBV_SLOT`, described above.
+- `VICTORY_LAND_NOT` and `VICTORY_WAVE_WIDE_ONLY`, described above. Both lists are for this title
+  only. A length is no name: the log says each copy a listed length catches, and in the cell
+  `0xc00000` caught four. If an object looks wrong or goes missing somewhere new, run without
+  `VICTORY_LAND_NOT` first.
+- The threads that translate lists run below normal priority (`VICTORY_LIST_LOW=0`: normal), so
+  that the title's threads and the submitting one get a core first.
 - `scripts\play.ps1` sets all of the above, and takes `-Console series-s` (the default) or `series-x`.
 
 ## How to run it
