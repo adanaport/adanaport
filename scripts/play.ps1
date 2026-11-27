@@ -56,6 +56,10 @@ if ($Fps -eq '45') { $settings.VICTORY_FRAME_INTERVAL_MS = '22.222' }
 # for a console's seven cores, took all of six while they waited for a load, and the load before the cell took
 # 80 s instead of 20 (n-low-6c6t-b); at normal it did not, and on 8 and 12 it made no difference.
 if ([Environment]::ProcessorCount -lt 12) { $settings.VICTORY_TITLE_PRIORITIES = 'flat' }
+# 32 GB of RAM or less: the memory budgets (VICTORY_RESIDENCY, upstream's; off by default there). Lists that
+# have run wait 16 submissions before they are used again instead of 64, and spare upload memory is kept short:
+# 26.4 -> 24.1 GB private in the cell (2,180 -> 1,510 host lists alive), 26.9 -> 26.8 fps, the same pictures.
+if ((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory -le 32GB) { $settings.VICTORY_RESIDENCY = '1' }
 if (-not $NoMouse) { $settings.VICTORY_MOUSE = '1' }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 

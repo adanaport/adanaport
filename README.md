@@ -103,8 +103,12 @@ card's memory above 8 GB filled by buffers nothing uses):
 | An 8 GB card | 8.6: what the layer keeps on the card does not fit, and the system moves it to and fro |
 
 The clock speed was not lowered, so an older CPU of the same core count would be slower still. Of the 24 GB, about
-8 GB is the title's own memory and 1.5 GB our own allocations; the 2,200 command lists kept alive grew the process
-by about 8 GB, the most there is to win for a 16 GB PC.
+8 GB is the title's own memory and 1.5 GB our own allocations. The command lists are not most of the rest: about
+2,200 are alive, most waiting 64 submissions after they ran before they are used again, and with upstream's memory
+budgets (`VICTORY_RESIDENCY=1`, which `play.ps1` turns on with 32 GB of RAM or less) they wait 16, 1,510 are alive
+and the process's private memory is 24.1 GB instead of 26.4, at the same frame rate. Keeping fewer idle lists than
+512 made new ones all the time (24.6 fps) for 0.7 GB more. What holds the remaining 15 GB besides the title's own
+memory is not yet known.
 
 ## What this branch changes
 
