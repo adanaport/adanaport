@@ -52,6 +52,10 @@ if (-not $Safe) {
 }
 if ($RayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
 if ($Fps -eq '45') { $settings.VICTORY_FRAME_INTERVAL_MS = '22.222' }
+# Fewer than 12 logical processors: every title thread at normal priority. The title's workers, at "highest"
+# for a console's seven cores, took all of six while they waited for a load, and the load before the cell took
+# 80 s instead of 20 (n-low-6c6t-b); at normal it did not, and on 8 and 12 it made no difference.
+if ([Environment]::ProcessorCount -lt 12) { $settings.VICTORY_TITLE_PRIORITIES = 'flat' }
 if (-not $NoMouse) { $settings.VICTORY_MOUSE = '1' }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 

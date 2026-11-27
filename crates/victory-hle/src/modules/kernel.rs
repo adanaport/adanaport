@@ -425,11 +425,31 @@ fn title_priority(asked: i32) -> i32 {
     }
 }
 
-/// [`title_priority`].
+/// [`title_priority`]. `VICTORY_TITLE_PRIORITIES=flat`: every title thread
+/// at "normal". The title gives its workers "highest", as for a console's
+/// seven cores of its own; where the PC has fewer logical processors than
+/// it has such workers, those that spin waiting for a load took them all,
+/// and the threads that do the loading (ours, at "normal") ran some 20 ms a
+/// second: on six (run n-low-6c6t-b) the load before the cell took 80 s
+/// instead of 20.
 pub extern "system" fn SetThreadPriority(thread: *mut c_void, priority: i32) -> i32 {
-    static AS_SET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let as_set = *AS_SET.get_or_init(|| std::env::var_os("VICTORY_TITLE_PRIORITIES").is_some_and(|v| v == "0"));
-    let priority = if as_set { priority } else { title_priority(priority) };
+    #[derive(Clone, Copy, PartialEq)]
+    enum Mode {
+        AsSet,
+        Raised,
+        Flat,
+    }
+    static MODE: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
+    let mode = *MODE.get_or_init(|| match std::env::var("VICTORY_TITLE_PRIORITIES").as_deref() {
+        Ok("0") => Mode::AsSet,
+        Ok("flat") => Mode::Flat,
+        _ => Mode::Raised,
+    });
+    let priority = match mode {
+        Mode::AsSet => priority,
+        Mode::Raised => title_priority(priority),
+        Mode::Flat => 0,
+    };
     // SAFETY: the title passes a thread handle.
     unsafe { windows_sys::Win32::System::Threading::SetThreadPriority(thread, priority) }
 }
