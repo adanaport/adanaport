@@ -140,6 +140,13 @@ pub(crate) fn mouse_held() -> bool {
     host::mouse::held()
 }
 
+/// Lets the cursor go at once (the window going to the back, the title
+/// ending), not at the next poll.
+#[cfg(windows)]
+pub(crate) fn mouse_release() {
+    host::mouse::hold(false);
+}
+
 fn fallback(keys: &[KeyState]) -> PadState {
     let on = |vk: u8| {
         if keys.iter().any(|k| k.virtual_key == vk) {

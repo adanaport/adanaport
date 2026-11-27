@@ -270,6 +270,10 @@ extern "system" fn window_proc(
         unsafe { wm::SetCursor(std::ptr::null_mut()) };
         return 1;
     }
+    // WA_INACTIVE: the cursor goes with the window's turn in front.
+    if message == wm::WM_ACTIVATE && wparam & 0xFFFF == 0 {
+        super::gameinput::mouse_release();
+    }
     // SAFETY: the procedure `hook` stored, called the way the system would.
     unsafe {
         let title = wm::GetPropW(hwnd, TITLE_PROC);
@@ -288,6 +292,7 @@ pub(crate) fn end_title(why: &'static str, then: Box<dyn FnOnce() + Send>) {
     if ENDING.swap(true, Ordering::SeqCst) {
         return;
     }
+    super::gameinput::mouse_release();
     let constrain = constrained().clone();
     let suspend = routines().clone();
     tracing::info!(
