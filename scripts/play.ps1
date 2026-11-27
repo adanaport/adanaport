@@ -34,6 +34,9 @@ if (-not $Safe) {
     $settings.VICTORY_D3D12_BACKGROUND = '0'
     $settings.VICTORY_PORT_DESCRIPTORS = '1'; $settings.VICTORY_PORT_CBV = '1'; $settings.VICTORY_PORT_CBV_SLOT = '1'
     $settings.VICTORY_PORT_GUARD = '1'; $settings.VICTORY_PORT_JOURNAL = '1'
+    # The upscaler chain's three producers, refused in the exact forms, in the wave-wide one: without them
+    # 8e614708143ef917 waits out its loop on flags nobody sets (~3 ms of the card a frame).
+    $settings.VICTORY_WAVE_WIDE_ONLY = '8b437ab61d8008fe,477b52e73ddeb6f2,17af85f170e66f30'
 }
 if ($RayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }

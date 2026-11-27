@@ -165,22 +165,60 @@ pub(crate) fn translation() -> [u8; 32] {
 pub fn precompile(container: &[u8]) -> Result<bool, String> {
     let _ = crate::host::host();
     let misses = MISSES.load(Ordering::Relaxed);
-    let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
     match CACHE.get() {
-        Some(cache) => cached(cache, &build(), container, translate, true)?,
-        None => translate(container)?,
+        Some(cache) => cached(cache, &build_for(container), container, translate_listed, true)?,
+        None => translate_listed(container)?,
     };
     // (Counts other threads' misses too: the caller only adds them up.)
     Ok(MISSES.load(Ordering::Relaxed) == misses)
 }
 
+/// Whether `container` is on `VICTORY_WAVE_WIDE_ONLY` (16-hex-digit hashes
+/// as the log names shaders, comma separated; unset or empty: none): a
+/// program refused in the exact forms may then take the wave-wide one, as
+/// `VICTORY_WAVE_WIDE=1` lets every program (off for all: two programs that
+/// had just moved to it were in a submission that lost the card). After
+/// fxceless e4245f3; here for the three programs the upscaler chain's
+/// `8e614708143ef917` waits on.
+fn wide_listed(container: &[u8]) -> bool {
+    static LIST: OnceLock<Vec<String>> = OnceLock::new();
+    let list = LIST.get_or_init(|| {
+        std::env::var("VICTORY_WAVE_WIDE_ONLY")
+            .unwrap_or_default()
+            .split(',')
+            .map(|h| h.trim().to_lowercase())
+            .filter(|h| !h.is_empty() && h != "none")
+            .collect()
+    });
+    !list.is_empty() && {
+        let hash = blake3::hash(container).to_hex();
+        list.iter().any(|h| hash.starts_with(h.as_str()))
+    }
+}
+
+fn translate_listed(container: &[u8]) -> Result<HostShader, String> {
+    victory_shader::emit::with_wave_wide(wide_listed(container), || victory_shader::emit::translate(container))
+        .map_err(|e| e.to_string())
+}
+
+/// [`build`], keyed apart for a container translated in the wave-wide form
+/// ([`wide_listed`]), so that every other translation keeps its entry.
+fn build_for(container: &[u8]) -> [u8; 32] {
+    if !wide_listed(container) {
+        return build();
+    }
+    let mut hash = blake3::Hasher::new();
+    hash.update(&build());
+    hash.update(b"VICTORY_WAVE_WIDE_ONLY");
+    *hash.finalize().as_bytes()
+}
+
 /// The translation of a console shader container, from the cache when
 /// there is one.
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
-    let translate = |c: &[u8]| victory_shader::emit::translate(c).map_err(|e| e.to_string());
     match CACHE.get() {
-        Some(cache) => cached(cache, &build(), container, translate, refresh_in_runs()),
-        None => translate(container),
+        Some(cache) => cached(cache, &build_for(container), container, translate_listed, refresh_in_runs()),
+        None => translate_listed(container),
     }
 }
 
