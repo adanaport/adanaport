@@ -114,6 +114,11 @@ started paging during our first run.
 - The threads that translate lists run below normal priority (`VICTORY_LIST_LOW=0`: normal), so
   that the title's threads and the submitting one get a core first.
 - `scripts\play.ps1` sets all of the above, and takes `-Console series-s` (the default) or `series-x`.
+- `scripts\play.ps1 -Fps 45` lifts the title's 30 fps cap to 45 (`VICTORY_FRAME_INTERVAL_MS=22.222`, upstream's
+  switch). Where the PC is faster than 30 it shows: 30.8 fps at the lightest moment of a walk about the cell, against
+  30.0 with the cap. In front of the cell window and in the dormitory the CPU holds the frame below 30 either way.
+  Between 41 and 59 the title keeps its 30 fps timing, so while the frame rate stays near 30 nothing runs faster; at a
+  real 45, effects the title counts per frame would run 1.5 times as fast.
 
 ## How to run it
 

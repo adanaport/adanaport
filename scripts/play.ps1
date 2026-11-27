@@ -5,6 +5,10 @@
 # -Build        target\diag (the default, the build all measurements are of) or target\release
 # -More         other settings: -More @{VICTORY_PANEL='1'}
 # -Console      series-s (the default, the profile all measurements are of) or series-x
+# -Fps          30 (the title's own cap, the default) or 45: the cap lifted to 45 where the PC is faster than 30
+#               (light views; in front of the cell window the CPU holds it at ~27 either way). Below 45 the game
+#               clock keeps real time; effects the title counts per frame run faster in step with the frame
+#               rate above 30 (1.5x at a real 45).
 # Run it from a normal window, not as administrator: the driver then keeps its shader cache elsewhere.
 param(
     [Parameter(Mandatory)][string]$Exe,
@@ -12,6 +16,7 @@ param(
     [switch]$RayTracing,
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [ValidateSet('series-s', 'series-x')][string]$Console = 'series-s',
+    [ValidateSet('30', '45')][string]$Fps = '30',
     [hashtable]$More = @{}
 )
 $settings = @{
@@ -41,6 +46,7 @@ if (-not $Safe) {
     $settings.VICTORY_LAND_NOT = '1412200,2d00000,5265c0,1cc000,3200000,c00000,2a3000'
 }
 if ($RayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
+if ($Fps -eq '45') { $settings.VICTORY_FRAME_INTERVAL_MS = '22.222' }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 
 $victory = Join-Path $PSScriptRoot "..\target\$Build\victory.exe"
