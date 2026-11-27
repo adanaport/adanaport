@@ -1094,6 +1094,7 @@ fn create() -> windows::core::Result<Host> {
             );
         }
         tracing::info!("host D3D12 device ready");
+        test_card(&device, adapter.as_ref());
         Ok(Host {
             device,
             queue,
@@ -9911,11 +9912,76 @@ pub(crate) fn legal_for(flags: u32, state: u32) -> u32 {
         .fold(state, |s, &(_, _, bits)| s & !bits)
 }
 
+/// Bytes of the card's memory [`test_card`] holds.
+static TEST_CARD_FILLED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A smaller card on a bigger one, for testing (`VICTORY_TEST_CARD_MB=8192`:
+/// an 8 GB card): all of the card's memory above that is taken by buffers
+/// nothing uses, kept on the card first, and [`Host::video_memory`] leaves
+/// them out of the budget and the use, so the layer sizes what it puts on
+/// the card as it would on the smaller card and the system has only that
+/// much room for it.
+fn test_card(device: &ID3D12Device, adapter: Option<&IDXGIAdapter3>) {
+    static HELD: Mutex<Vec<ID3D12Resource>> = Mutex::new(Vec::new());
+    let Some(asked) = std::env::var("VICTORY_TEST_CARD_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()) else {
+        return;
+    };
+    // SAFETY: a plain query.
+    let Some(dedicated) = adapter.and_then(|a| unsafe { a.GetDesc1() }.ok()).map(|d| d.DedicatedVideoMemory as u64)
+    else {
+        return;
+    };
+    let mut left = dedicated.saturating_sub(asked << 20);
+    const CHUNK: u64 = 256 << 20;
+    let heap = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT, ..Default::default() };
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    let mut filled = 0;
+    while left >= 16 << 20 {
+        let size = left.min(CHUNK);
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+            Width: size,
+            Height: 1,
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+            ..Default::default()
+        };
+        let mut buffer: Option<ID3D12Resource> = None;
+        // SAFETY: plain creation of a buffer.
+        let made = unsafe {
+            device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut buffer)
+        };
+        let Some(buffer) = made.ok().and(buffer) else {
+            break;
+        };
+        held.push(buffer);
+        filled += size;
+        left -= size;
+    }
+    if let Ok(device1) = device.cast::<ID3D12Device1>() {
+        let pageables: Vec<Option<ID3D12Pageable>> = held.iter().map(|b| b.cast().ok()).collect();
+        let priorities = vec![D3D12_RESIDENCY_PRIORITY_MAXIMUM; pageables.len()];
+        // SAFETY: as many priorities as objects, all live.
+        let _ = unsafe {
+            device1.SetResidencyPriority(pageables.len() as u32, pageables.as_ptr(), priorities.as_ptr())
+        };
+    }
+    TEST_CARD_FILLED.store(filled, Ordering::Relaxed);
+    tracing::info!(
+        card_mb = dedicated >> 20,
+        asked_mb = asked,
+        filled_mb = filled >> 20,
+        "test: the card held to a smaller one (VICTORY_TEST_CARD_MB)"
+    );
+}
+
 impl Host {
     /// The card's memory as the system accounts it to this process, in
     /// bytes: the budget and the use of the card's own memory, then of the
     /// PC's memory shared with the card (where the system moves what does
-    /// not fit on the card).
+    /// not fit on the card). Without [`test_card`]'s buffers.
     pub(crate) fn video_memory(&self) -> Option<[u64; 4]> {
         let adapter = self.adapter.as_ref()?;
         let mut own = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
@@ -9929,6 +9995,9 @@ impl Host {
                 .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_NON_LOCAL, &mut shared)
                 .ok()?;
         }
+        let filled = TEST_CARD_FILLED.load(Ordering::Relaxed);
+        own.Budget = own.Budget.saturating_sub(filled);
+        own.CurrentUsage = own.CurrentUsage.saturating_sub(filled);
         // The card's budget moved by 256 MB or more since the last look:
         // said at once, with what was in use at the last look, so the log
         // has the moment. (It fell from 11,242 MB to some 10,300 MB with
@@ -9972,7 +10041,11 @@ impl Host {
         let all = |m: &DXGI_QUERY_VIDEO_MEMORY_INFO| {
             [m.Budget, m.CurrentUsage, m.AvailableForReservation, m.CurrentReservation]
         };
-        Some([all(&own), all(&shared)])
+        let filled = TEST_CARD_FILLED.load(Ordering::Relaxed);
+        let mut own = all(&own);
+        own[0] = own[0].saturating_sub(filled);
+        own[1] = own[1].saturating_sub(filled);
+        Some([own, all(&shared)])
     }
 
     /// Logs [`Self::video_memory_groups`], with `when` it is said.

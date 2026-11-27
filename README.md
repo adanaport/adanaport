@@ -92,6 +92,20 @@ default, as upstream has it.
 The process uses about 24 GB of memory, so 32 GB of RAM is tight: with a browser open, Windows
 started paging during our first run.
 
+**Smaller PCs, imitated on the same machine** (2026-11-27, the same scene; the cores held by a job object, the
+card's memory above 8 GB filled by buffers nothing uses):
+
+| As | fps |
+|---|---|
+| The whole machine (6 cores, 12 threads) | 26.5-26.9 |
+| 4 cores, 8 threads | 22.4-22.8 |
+| 6 cores without SMT | 21.2 with every title thread at normal priority; with the title's own priorities the load before the cell took 80 s instead of 20 |
+| An 8 GB card | 8.6: what the layer keeps on the card does not fit, and the system moves it to and fro |
+
+The clock speed was not lowered, so an older CPU of the same core count would be slower still. Of the 24 GB, about
+8 GB is the title's own memory and 1.5 GB our own allocations; the 2,200 command lists kept alive grew the process
+by about 8 GB, the most there is to win for a 16 GB PC.
+
 ## What this branch changes
 
 - Windows 10: the D3D12 Agility SDK is loaded from `D3D12\` next to the executable
@@ -119,6 +133,11 @@ started paging during our first run.
   second for all the way, 3000 by default; `VICTORY_MOUSE_DEADZONE`, 0.25, how far the least move pushes it, past the
   title's own dead zone). The left button is the right trigger, the right button the left trigger. While the title's
   window is in front the cursor stays in it, hidden; Alt+Tab lets it go.
+- On a PC with fewer than 12 logical processors `play.ps1` runs every title thread at normal priority
+  (`VICTORY_TITLE_PRIORITIES=flat`). The title gives its workers "highest", as on a console's seven cores of its own;
+  on six, those that spin waiting for a load left the threads that do the loading about 20 ms a second.
+- `VICTORY_TEST_CARD_MB=8192` imitates a smaller card on a bigger one, for testing: the memory above it is filled
+  and left out of what the layer is told it has.
 - `scripts\play.ps1 -Fps 45` lifts the title's 30 fps cap to 45 (`VICTORY_FRAME_INTERVAL_MS=22.222`, upstream's
   switch). Where the PC is faster than 30 it shows: 30.8 fps at the lightest moment of a walk about the cell, against
   30.0 with the cap. In front of the cell window and in the dormitory the CPU holds the frame below 30 either way.
