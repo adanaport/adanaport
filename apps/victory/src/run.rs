@@ -63,6 +63,18 @@ pub fn run(
 
     let images = cfg.cache_subdir("images")?;
     victory_hle::modules::d3d12x::use_shader_cache(cfg.cache_subdir("shaders")?);
+    // VICTORY_HOST_FSR=1: the title's own FidelityFX calls (Series S picks
+    // FidelityFX itself; nothing of the title is changed) served by the PC
+    // upscaler on the host GPU. The provider is selected before the first
+    // lookup builds the import registry.
+    if std::env::var_os("VICTORY_HOST_FSR").is_some_and(|v| v == "1") {
+        let dir = cfg.fidelityfx_dir.as_deref().context(
+            "VICTORY_HOST_FSR needs amd_fidelityfx_upscaler_dx12.dll. Set VICTORY_FIDELITYFX_DIR or [paths].fidelityfx_dir to its folder.",
+        )?;
+        victory_hle::modules::fidelityfx::use_host_dir(dir)
+            .map_err(anyhow::Error::msg)
+            .with_context(|| format!("loading the PC FidelityFX upscaler from {}", dir.display()))?;
+    }
     let image = victory_loader::load(&prepared, &images)?;
     // The program is mapped from the copy `load` wrote: the file's bytes
     // and their patched copy are not read again, and were held for the

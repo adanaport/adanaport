@@ -147,6 +147,13 @@ memory is not yet known.
   30.0 with the cap. In front of the cell window and in the dormitory the CPU holds the frame below 30 either way.
   Between 41 and 59 the title keeps its 30 fps timing, so while the frame rate stays near 30 nothing runs faster; at a
   real 45, effects the title counts per frame would run 1.5 times as fast.
+- `VICTORY_HOST_FSR=1` (off by default): the title's own FidelityFX calls are served by AMD's PC upscaler on the
+  host GPU, `amd_fidelityfx_upscaler_dx12.dll` from the `Kits/FidelityFX/signedbin` folder of
+  [AMD's FidelityFX SDK 2.4.0](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/tree/v2.4.0/Kits/FidelityFX/signedbin),
+  in the folder `VICTORY_FIDELITYFX_DIR` (or `[paths].fidelityfx_dir`) names. On Series S the title picks FidelityFX
+  itself, so nothing of the title is changed. On an RTX 4070 SUPER the SDK offers FSR 3.1.6; the title's translated
+  upscaler chain then no longer runs, and the frame rate is the same (the CPU holds it). Ported from beloooo's
+  VIctory-Belobug-AMD, which has it from DexNom's VIctory.
 
 ## How to run it
 
