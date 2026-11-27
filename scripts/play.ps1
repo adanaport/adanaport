@@ -37,6 +37,8 @@ if (-not $Safe) {
     # The upscaler chain's three producers, refused in the exact forms, in the wave-wide one: without them
     # 8e614708143ef917 waits out its loop on flags nobody sets (~3 ms of the card a frame).
     $settings.VICTORY_WAVE_WIDE_ONLY = '8b437ab61d8008fe,477b52e73ddeb6f2,17af85f170e66f30'
+    # Buffers only shaders use stay on the card (the upscaler chain's and three shaders fill): 22.7 -> 25.4 fps.
+    $settings.VICTORY_LAND_NOT = '1412200,2d00000,5265c0,1cc000'
 }
 if ($RayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
