@@ -180,10 +180,14 @@ the background and the frame rate drops while it does.
 
 ## Known problems
 
-- With `VICTORY_D3D12_BACKGROUND=0` and without `VICTORY_PORT_CBV_SLOT`, hair is drawn too
-  bright and the scene too warm, on this branch and on the tree we started from. Reading the
-  constant buffers raw through their slots draws it right, so the fault is in the copied path
-  (perhaps a shader reading past a buffer's size). Not found yet.
+- Fixed: hair drawn too bright and the scene too warm with `VICTORY_D3D12_BACKGROUND=0`. It was
+  the host pipeline library: a build of another folder that loaded the library a build of the
+  first folder had written drew it so in every run, and drew it right with a library of its own
+  (the driver runs stored entries otherwise for another build; with background work on it makes
+  them again). The library is now one per folder of the executable
+  (`cache\pipelines\host-pipelines-<hash of the folder>.bin`), so a build in a new folder makes
+  its pipelines again in its first runs. The earlier reading of this (the copied constant
+  buffer path, cured by `VICTORY_PORT_CBV_SLOT`) was most likely the same thing; not checked again.
 - From upstream: far objects flicker in places, the light is wrong for a while after walking
   indoors, textures of what just came into view appear late, and the first run of a new build
   stutters while the driver makes pipelines.
