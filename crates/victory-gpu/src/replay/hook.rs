@@ -2,7 +2,7 @@
 //! is set to a copy of its table ([`Shim`]) with some entries changed. Other
 //! objects of the class keep theirs, so what is not asked for is untouched.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,6 +27,13 @@ const TO_ORIG: usize = std::mem::offset_of!(Shim, table) - std::mem::offset_of!(
 
 /// The shims made, by the address objects point at.
 static MADE: Mutex<BTreeSet<usize>> = Mutex::new(BTreeSet::new());
+
+/// The shims made, by what they were made for: the state and the table they
+/// stand in for. An object whose runtime sets another table at times (the
+/// Agility SDK's command lists: one while open, one while closed) gets the
+/// shim it had for that table back, not a new one at every change. Taken
+/// after [`MADE`].
+static FOR: Mutex<BTreeMap<(usize, usize), usize>> = Mutex::new(BTreeMap::new());
 
 unsafe fn shim(this: *mut c_void) -> *const Shim {
     // SAFETY: the caller's object points into a shim.
@@ -107,6 +114,12 @@ pub(super) unsafe fn install(
     if made.contains(&at) {
         return false;
     }
+    let mut made_for = FOR.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(&table) = made_for.get(&(state as usize, at)) {
+        // SAFETY: the object's first word, its table's address.
+        unsafe { this.cast::<usize>().write(table) };
+        return true;
+    }
     let mut new = Box::new(Shim {
         state,
         orig: at as *const usize,
@@ -126,6 +139,7 @@ pub(super) unsafe fn install(
     patch(&mut new.table);
     let new: &'static Shim = Box::leak(new);
     made.insert(new.table.as_ptr() as usize);
+    made_for.insert((state as usize, at), new.table.as_ptr() as usize);
     // SAFETY: the object's first word, its table's address.
     unsafe { this.cast::<*const usize>().write(new.table.as_ptr()) };
     true

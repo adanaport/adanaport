@@ -651,15 +651,17 @@ impl Player {
             *at = Instant::now();
         };
         let mut at = Instant::now();
-        player.make_resources(options.buffers, &options.only_buffers)?;
+        player.make_resources(options.buffers, &options.only_buffers).context("making the resources")?;
         step("resources", &mut at);
-        player.make_pipelines(options.shaders.as_deref())?;
+        player.make_pipelines(options.shaders.as_deref()).context("making the pipelines")?;
         step("pipelines", &mut at);
-        player.make_descriptors()?;
+        player.make_descriptors().context("making the descriptors")?;
         step("descriptors", &mut at);
-        player.load_contents()?;
+        if let Err(e) = player.load_contents() {
+            return Err(e.context(format!("loading the contents{}", removal(&player.device))));
+        }
         step("contents", &mut at);
-        player.make_masters(options.buffers, options.restore)?;
+        player.make_masters(options.buffers, options.restore).context("making the copies to restore from")?;
         step("copies to restore from", &mut at);
         let steps: Vec<String> = steps
             .iter()
@@ -767,8 +769,10 @@ impl Player {
                 _ => gpu::to_props(p),
             }
         };
-        // Flags a replay has no use for: sharing, display, not zeroed.
-        const DROP: i32 = 0x1 | 0x8 | 0x20 | 0x1000;
+        // Flags a replay has no use for: sharing, display, not zeroed; and
+        // not resident, which the host makes resident later and the replay
+        // never does (the card faulted in the first copy into one).
+        const DROP: i32 = 0x1 | 0x8 | 0x20 | 0x800 | 0x1000;
         let used_by_buffers_only: HashSet<u32> = {
             let mut textures = HashSet::new();
             for r in &self.frame.resources {
@@ -869,6 +873,10 @@ impl Player {
             };
             match (result, made) {
                 (Ok(()), Some(res)) => {
+                    // By its number in the capture: what the card faulted in
+                    // is told by name (`removal`).
+                    // SAFETY: a live resource.
+                    let _ = unsafe { res.SetName(&windows::core::HSTRING::from(format!("resource {}", r.id))) };
                     // SAFETY: a live resource.
                     let va = if is_buffer {
                         unsafe { res.GetGPUVirtualAddress() }
@@ -3447,6 +3455,66 @@ fn read_at(file: &File, mut to: &mut [u8], mut at: u64) -> std::io::Result<()> {
         at += n as u64;
     }
     Ok(())
+}
+
+/// With `--breadcrumbs`, after the device was lost: where the card faulted
+/// and in what, and the command each list that did not finish stopped at.
+fn removal(device: &ID3D12Device) -> String {
+    let Ok(dred) = device.cast::<ID3D12DeviceRemovedExtendedData1>() else {
+        return String::new();
+    };
+    let mut text = String::new();
+    let name = |w: windows::core::PCWSTR, a: *const u8| {
+        // SAFETY: names the runtime keeps while the device lives.
+        unsafe {
+            if !w.is_null() {
+                w.to_string().unwrap_or_default()
+            } else if !a.is_null() {
+                std::ffi::CStr::from_ptr(a.cast()).to_string_lossy().into_owned()
+            } else {
+                "unnamed".to_owned()
+            }
+        }
+    };
+    // SAFETY: the outputs are the runtime's, valid while the device lives;
+    // nodes are walked as linked, histories have their counts.
+    unsafe {
+        if let Ok(fault) = dred.GetPageFaultAllocationOutput1()
+            && fault.PageFaultVA != 0
+        {
+            text.push_str(&format!("; page fault at {:#x}", fault.PageFaultVA));
+            for (what, head) in [("inside", fault.pHeadExistingAllocationNode), ("inside freed", fault.pHeadRecentFreedAllocationNode)] {
+                let mut names = Vec::new();
+                let mut node = head;
+                while let Some(n) = node.as_ref()
+                    && names.len() < 8
+                {
+                    names.push(format!("{} (type {})", name(n.ObjectNameW, n.ObjectNameA), n.AllocationType.0));
+                    node = n.pNext;
+                }
+                if !names.is_empty() {
+                    text.push_str(&format!("; {what} {names:?}"));
+                }
+            }
+        }
+        if let Ok(crumbs) = dred.GetAutoBreadcrumbsOutput() {
+            let mut node = crumbs.pHeadAutoBreadcrumbNode;
+            while let Some(p) = node.as_ref() {
+                let done = p.pLastBreadcrumbValue.as_ref().copied().unwrap_or(0);
+                if done < p.BreadcrumbCount && !p.pCommandHistory.is_null() {
+                    let history = std::slice::from_raw_parts(p.pCommandHistory, p.BreadcrumbCount as usize);
+                    text.push_str(&format!(
+                        "; list \"{}\" stopped at command {done} of {} (op {})",
+                        name(p.pCommandListDebugNameW, p.pCommandListDebugNameA),
+                        p.BreadcrumbCount,
+                        history[done as usize].0
+                    ));
+                }
+                node = p.pNext;
+            }
+        }
+    }
+    text
 }
 
 fn make_device(frame: &Frame, debug: bool, breadcrumbs: bool) -> Result<(ID3D12Device, Option<ID3D12InfoQueue>)> {
