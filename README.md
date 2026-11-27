@@ -190,11 +190,17 @@ the background and the frame rate drops while it does.
 - Fixed: hair drawn too bright and the scene too warm with `VICTORY_D3D12_BACKGROUND=0`. It was
   the host pipeline library: a build of another folder that loaded the library a build of the
   first folder had written drew it so in every run, and drew it right with a library of its own
-  (the driver runs stored entries otherwise for another build; with background work on it makes
-  them again). The library is now one per folder of the executable
-  (`cache\pipelines\host-pipelines-<hash of the folder>.bin`), so a build in a new folder makes
-  its pipelines again in its first runs. The earlier reading of this (the copied constant
-  buffer path, cured by `VICTORY_PORT_CBV_SLOT`) was most likely the same thing; not checked again.
+  (presumably the driver runs stored entries otherwise for another build, and with background
+  work on makes them again; how is not known). The library is now one per folder of the
+  executable (`cache\pipelines\host-pipelines-<hash of the folder>.bin`), so a build in a new
+  folder makes its pipelines again in its first runs. The earlier reading of this (the copied
+  constant buffer path, cured by `VICTORY_PORT_CBV_SLOT`) was most likely the same thing; not
+  checked again.
+- After updating to this, the first one or two runs make every pipeline again (the old
+  `host-pipelines.bin` is no longer read): slow, with parts of the picture missing until they are
+  made. To skip that, copy your `host-pipelines.bin` to the name the log gives
+  (`host pipeline library loaded ... file=` or `no host pipeline library yet ... file=`), if
+  builds of this same folder wrote it.
 - From upstream: far objects flicker in places, the light is wrong for a while after walking
   indoors, textures of what just came into view appear late, and the first run of a new build
   stutters while the driver makes pipelines.
