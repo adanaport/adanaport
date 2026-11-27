@@ -9,6 +9,10 @@
 #               (light views; in front of the cell window the CPU holds it at ~27 either way). Below 45 the game
 #               clock keeps real time; effects the title counts per frame run faster in step with the frame
 #               rate above 30 (1.5x at a real 45).
+# -NoMouse      the mouse left alone. Without it the mouse is the right stick (the camera), its left button the right
+#               trigger and its right button the left one; while the window is in front the cursor stays in it,
+#               hidden (Alt+Tab lets it go). Slower or faster: -More @{VICTORY_MOUSE_SPEED='2000'} (counts a second
+#               for a full turn of the stick, 3000 by default; less is faster).
 # Run it from a normal window, not as administrator: the driver then keeps its shader cache elsewhere.
 param(
     [Parameter(Mandatory)][string]$Exe,
@@ -17,6 +21,7 @@ param(
     [ValidateSet('diag', 'release')][string]$Build = 'diag',
     [ValidateSet('series-s', 'series-x')][string]$Console = 'series-s',
     [ValidateSet('30', '45')][string]$Fps = '30',
+    [switch]$NoMouse,
     [hashtable]$More = @{}
 )
 $settings = @{
@@ -47,6 +52,7 @@ if (-not $Safe) {
 }
 if ($RayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
 if ($Fps -eq '45') { $settings.VICTORY_FRAME_INTERVAL_MS = '22.222' }
+if (-not $NoMouse) { $settings.VICTORY_MOUSE = '1' }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 
 $victory = Join-Path $PSScriptRoot "..\target\$Build\victory.exe"

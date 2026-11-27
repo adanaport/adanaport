@@ -114,6 +114,11 @@ started paging during our first run.
 - The threads that translate lists run below normal priority (`VICTORY_LIST_LOW=0`: normal), so
   that the title's threads and the submitting one get a core first.
 - `scripts\play.ps1` sets all of the above, and takes `-Console series-s` (the default) or `series-x`.
+- The mouse as the right stick (`VICTORY_MOUSE=1`, on in `play.ps1`; `-NoMouse` leaves it alone): raw counts, so
+  no pointer acceleration, as a stick pushed in step with how fast the mouse moves (`VICTORY_MOUSE_SPEED`, counts a
+  second for all the way, 3000 by default; `VICTORY_MOUSE_DEADZONE`, 0.25, how far the least move pushes it, past the
+  title's own dead zone). The left button is the right trigger, the right button the left trigger. While the title's
+  window is in front the cursor stays in it, hidden; Alt+Tab lets it go.
 - `scripts\play.ps1 -Fps 45` lifts the title's 30 fps cap to 45 (`VICTORY_FRAME_INTERVAL_MS=22.222`, upstream's
   switch). Where the PC is faster than 30 it shows: 30.8 fps at the lightest moment of a walk about the cell, against
   30.0 with the cap. In front of the cell window and in the dormitory the CPU holds the frame below 30 either way.

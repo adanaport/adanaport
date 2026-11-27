@@ -113,6 +113,31 @@ trait Source: Send {
     fn keys(&mut self) -> Vec<KeyState>;
     /// Motor speeds: low frequency (left), high frequency (right).
     fn rumble(&mut self, slot: usize, low: u16, high: u16);
+    /// The mouse as a pad: the right stick and the triggers
+    /// (`VICTORY_MOUSE=1`); nothing without it.
+    fn mouse(&mut self) -> PadState {
+        PadState::default()
+    }
+}
+
+/// The right stick for a mouse that moved `dx`, `dy` counts (down positive,
+/// as the mouse reports it) in `seconds`: `full` counts a second push it all
+/// the way, and any movement at all at least `dead` of the way, past the
+/// title's own dead zone.
+fn mouse_stick(dx: f32, dy: f32, seconds: f32, full: f32, dead: f32) -> (f32, f32) {
+    let (x, y) = (dx / seconds / full, -dy / seconds / full);
+    let far = x.hypot(y);
+    if far == 0.0 || !far.is_finite() {
+        return (0.0, 0.0);
+    }
+    let to = (dead + (1.0 - dead) * far).min(1.0);
+    (x / far * to, y / far * to)
+}
+
+/// Whether the cursor is kept in the title's window now, for the mouse.
+#[cfg(windows)]
+pub(crate) fn mouse_held() -> bool {
+    host::mouse::held()
 }
 
 fn fallback(keys: &[KeyState]) -> PadState {
@@ -430,12 +455,12 @@ impl Hub {
 
     /// Reads the host once; device callbacks run on the calling thread.
     fn poll(&self) {
-        let (pads, keys) = {
+        let (pads, keys, mouse) = {
             let mut source = lock(&self.source);
             let pads: [_; PADS] = std::array::from_fn(|slot| source.pad(slot));
-            (pads, source.keys())
+            (pads, source.keys(), source.mouse())
         };
-        let events = self.state().poll(&self.devices, self.one_pad, pads, keys);
+        let events = self.state().poll(&self.devices, self.one_pad, pads, keys, mouse);
         self.deliver(events);
     }
 
@@ -481,11 +506,13 @@ impl State {
         one_pad: bool,
         pads: [Option<PadState>; PADS],
         keys: Vec<KeyState>,
+        mouse: PadState,
     ) -> Vec<Event> {
         let now = now();
         let mut events = std::mem::take(&mut self.pending);
+        let stand_in = merged(fallback(&keys), mouse);
         if one_pad {
-            let pad = pads.into_iter().flatten().fold(fallback(&keys), merged);
+            let pad = pads.into_iter().flatten().fold(stand_in, merged);
             self.update(devices, FALLBACK, Some(Value::Pad(pad)), now, &mut events);
             self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
             return events;
@@ -494,7 +521,7 @@ impl State {
         for (slot, pad) in pads.into_iter().enumerate() {
             self.update(devices, slot, pad.map(Value::Pad), now, &mut events);
         }
-        let fallback = (!any_pad).then(|| Value::Pad(fallback(&keys)));
+        let fallback = (!any_pad).then_some(Value::Pad(stand_in));
         self.update(devices, FALLBACK, fallback, now, &mut events);
         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
         events
@@ -1121,7 +1148,7 @@ mod host {
 
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetAsyncKeyState, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW,
+        GetAsyncKeyState, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, VK_LBUTTON, VK_RBUTTON,
     };
     use windows_sys::Win32::UI::Input::XboxController::{
         XINPUT_GAMEPAD, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_BACK,
@@ -1177,6 +1204,10 @@ mod host {
     #[derive(Default)]
     pub(super) struct Host {
         empty_until: [Option<Instant>; PADS],
+        /// The mouse's moves of the last [`mouse::WINDOW`]: when, and how far.
+        moves: VecDeque<(Instant, f32, f32)>,
+        last_poll: Option<Instant>,
+        focused_since: Option<Instant>,
     }
 
     impl Source for Host {
@@ -1235,6 +1266,54 @@ mod host {
                 .collect()
         }
 
+        fn mouse(&mut self) -> PadState {
+            let now = Instant::now();
+            let since = self.last_poll.replace(now).map_or(0.0, |t| (now - t).as_secs_f32());
+            #[cfg(feature = "diagnostics")]
+            let (mut dx, mut dy) = {
+                let (x, y) = scripted_mouse();
+                (x * since, y * since)
+            };
+            #[cfg(not(feature = "diagnostics"))]
+            let (mut dx, mut dy) = {
+                let _ = since;
+                (0.0, 0.0)
+            };
+            let mut triggers = (0.0, 0.0);
+            if mouse::on() {
+                mouse::start();
+                let (x, y) = mouse::take();
+                let focused = focused();
+                self.focused_since = if focused { self.focused_since.or(Some(now)) } else { None };
+                mouse::hold(focused);
+                if focused {
+                    dx += x as f32;
+                    dy += y as f32;
+                    // Not the click that brought the window to the front.
+                    if self.focused_since.is_some_and(|t| now - t > Duration::from_millis(300)) {
+                        // SAFETY: plain queries.
+                        let down = |vk: u16| f32::from(u8::from(unsafe { GetAsyncKeyState(i32::from(vk)) } < 0));
+                        triggers = (down(VK_RBUTTON), down(VK_LBUTTON));
+                    }
+                }
+            }
+            if dx != 0.0 || dy != 0.0 {
+                self.moves.push_back((now, dx, dy));
+            }
+            while self.moves.front().is_some_and(|m| now - m.0 > mouse::WINDOW) {
+                self.moves.pop_front();
+            }
+            let (dx, dy) = self.moves.iter().fold((0.0, 0.0), |(x, y), m| (x + m.1, y + m.2));
+            let (right_x, right_y) = mouse_stick(dx, dy, mouse::WINDOW.as_secs_f32(), mouse::full(), mouse::dead());
+            PadState {
+                left_trigger: triggers.0,
+                right_trigger: triggers.1,
+                right_x,
+                right_y,
+                ..Default::default()
+            }
+        }
+
         fn rumble(&mut self, slot: usize, low: u16, high: u16) {
             let speeds = XINPUT_VIBRATION {
                 wLeftMotorSpeed: low,
@@ -1285,6 +1364,208 @@ mod host {
             .filter(|&&(from, to, _)| (from..to).contains(&now))
             .map(|&(_, _, vk)| vk)
             .collect()
+    }
+
+    /// Debugging aid: `VICTORY_MOUSE_SCRIPT=<from>-<to>:<x>:<y>,...` moves the
+    /// mouse `x`, `y` counts a second (down positive) that long after input
+    /// starts, with or without focus and without `VICTORY_MOUSE`.
+    #[cfg(feature = "diagnostics")]
+    fn scripted_mouse() -> (f32, f32) {
+        static SCRIPT: LazyLock<(Instant, Vec<(Duration, Duration, f32, f32)>)> = LazyLock::new(|| {
+            let list = std::env::var("VICTORY_MOUSE_SCRIPT").unwrap_or_default();
+            let moves = list.split(',').filter_map(|entry| {
+                let mut parts = entry.split(':');
+                let (from, to) = parts.next()?.split_once('-')?;
+                let time = |t: &str| Duration::try_from_secs_f64(t.trim().parse().ok()?).ok();
+                let x = parts.next()?.trim().parse().ok()?;
+                let y = parts.next()?.trim().parse().ok()?;
+                Some((time(from)?, time(to)?, x, y))
+            });
+            (Instant::now(), moves.collect())
+        });
+        let (start, moves) = &*SCRIPT;
+        let now = start.elapsed();
+        moves
+            .iter()
+            .filter(|&&(from, to, ..)| (from..to).contains(&now))
+            .fold((0.0, 0.0), |(x, y), &(.., mx, my)| (x + mx, y + my))
+    }
+
+    /// The mouse (`VICTORY_MOUSE=1`): raw counts, as the device sends them
+    /// (no pointer acceleration), read by a window of its own on a thread of
+    /// its own. While the title's window is in front the cursor is kept in
+    /// it and not shown; Alt+Tab lets it go.
+    pub(super) mod mouse {
+        use std::sync::atomic::{AtomicBool, AtomicI32, Ordering::Relaxed};
+        use std::sync::{LazyLock, Once};
+        use std::time::Duration;
+
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::UI::Input::{
+            GetRawInputData, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RID_INPUT,
+            RIDEV_INPUTSINK, RIM_TYPEMOUSE, RegisterRawInputDevices,
+        };
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            ClipCursor, CreateWindowExW, DispatchMessageW, GetForegroundWindow, GetMessageW,
+            GetWindowInfo, HWND_MESSAGE, MSG, WINDOWINFO, WM_INPUT,
+        };
+        use windows_sys::core::w;
+
+        /// How far back the moves are added up: about one of the title's
+        /// frames, which reads the pad once each.
+        pub(in super::super) const WINDOW: Duration = Duration::from_millis(40);
+
+        static DX: AtomicI32 = AtomicI32::new(0);
+        static DY: AtomicI32 = AtomicI32::new(0);
+        static HELD: AtomicBool = AtomicBool::new(false);
+
+        fn number(name: &str, default: f32) -> f32 {
+            std::env::var(name)
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .filter(|v: &f32| *v > 0.0)
+                .unwrap_or(default)
+        }
+
+        pub(in super::super) fn on() -> bool {
+            static ON: LazyLock<bool> =
+                LazyLock::new(|| std::env::var_os("VICTORY_MOUSE").is_some_and(|v| v == "1"));
+            *ON
+        }
+
+        /// Counts a second that push the stick all the way
+        /// (`VICTORY_MOUSE_SPEED`).
+        pub(in super::super) fn full() -> f32 {
+            static FULL: LazyLock<f32> = LazyLock::new(|| number("VICTORY_MOUSE_SPEED", 3000.0));
+            *FULL
+        }
+
+        /// How far the least movement pushes the stick
+        /// (`VICTORY_MOUSE_DEADZONE`, up to 0.9): past the title's own dead
+        /// zone.
+        pub(in super::super) fn dead() -> f32 {
+            static DEAD: LazyLock<f32> =
+                LazyLock::new(|| number("VICTORY_MOUSE_DEADZONE", 0.25).min(0.9));
+            *DEAD
+        }
+
+        /// Whether the cursor is kept in the title's window now.
+        pub(in super::super) fn held() -> bool {
+            HELD.load(Relaxed)
+        }
+
+        /// Starts reading the mouse, once.
+        pub(in super::super) fn start() {
+            static START: Once = Once::new();
+            START.call_once(|| {
+                let started = std::thread::Builder::new().name("victory-mouse".into()).spawn(read);
+                if let Err(e) = started {
+                    tracing::warn!(%e, "mouse: no thread to read it");
+                }
+            });
+        }
+
+        /// Counts moved since the last call.
+        pub(in super::super) fn take() -> (i32, i32) {
+            (DX.swap(0, Relaxed), DY.swap(0, Relaxed))
+        }
+
+        /// Keeps the cursor in the foreground window (ours) while `focused`,
+        /// and lets it go after.
+        pub(in super::super) fn hold(focused: bool) {
+            // SAFETY: plain queries; a null rectangle frees the cursor.
+            unsafe {
+                if focused {
+                    let mut info = WINDOWINFO { cbSize: size_of::<WINDOWINFO>() as u32, ..Default::default() };
+                    if GetWindowInfo(GetForegroundWindow(), &mut info) != 0 {
+                        let client: RECT = info.rcClient;
+                        ClipCursor(&client);
+                        if !HELD.swap(true, Relaxed) {
+                            tracing::info!("mouse: the cursor is kept in the window (Alt+Tab lets it go)");
+                        }
+                    }
+                } else if HELD.swap(false, Relaxed) {
+                    ClipCursor(std::ptr::null());
+                }
+            }
+        }
+
+        fn read() {
+            // SAFETY: a message-only window of this thread, and its messages.
+            unsafe {
+                let window = CreateWindowExW(
+                    0,
+                    w!("STATIC"),
+                    w!(""),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND_MESSAGE,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                );
+                if window.is_null() {
+                    tracing::warn!("mouse: no window to read it with");
+                    return;
+                }
+                // Generic desktop page, mouse; also while another window is in
+                // front (the poll leaves out what moves then).
+                let device = RAWINPUTDEVICE {
+                    usUsagePage: 1,
+                    usUsage: 2,
+                    dwFlags: RIDEV_INPUTSINK,
+                    hwndTarget: window,
+                };
+                if RegisterRawInputDevices(&device, 1, size_of::<RAWINPUTDEVICE>() as u32) == 0 {
+                    tracing::warn!("mouse: raw input refused");
+                    return;
+                }
+                tracing::info!(
+                    speed = full(),
+                    dead_zone = dead(),
+                    "mouse: the right stick and the triggers (VICTORY_MOUSE)"
+                );
+                let mut message = MSG::default();
+                while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+                    if message.message == WM_INPUT {
+                        moved(message.lParam as HRAWINPUT);
+                    }
+                    DispatchMessageW(&message);
+                }
+            }
+        }
+
+        /// One raw input message.
+        unsafe fn moved(handle: HRAWINPUT) {
+            let mut input = RAWINPUT::default();
+            let mut size = size_of::<RAWINPUT>() as u32;
+            // SAFETY: room for one mouse's input.
+            let got = unsafe {
+                GetRawInputData(
+                    handle,
+                    RID_INPUT,
+                    (&raw mut input).cast(),
+                    &mut size,
+                    size_of::<RAWINPUTHEADER>() as u32,
+                )
+            };
+            if got == 0 || got == u32::MAX || input.header.dwType != RIM_TYPEMOUSE {
+                return;
+            }
+            // SAFETY: a mouse's input, as the header says.
+            let mouse = unsafe { input.data.mouse };
+            // MOUSE_MOVE_ABSOLUTE: a tablet or a remote desktop's pointer.
+            if mouse.usFlags & 1 != 0 {
+                static ONCE: Once = Once::new();
+                ONCE.call_once(|| tracing::warn!("mouse: a pointer that gives positions, not moves, is not read"));
+                return;
+            }
+            DX.fetch_add(mouse.lLastX, Relaxed);
+            DY.fetch_add(mouse.lLastY, Relaxed);
+        }
     }
 
     /// The foreground window is one of ours (the title's or our fallback).
@@ -1468,6 +1749,22 @@ mod tests {
 
     fn release(reading: *const Reading) {
         slot::<extern "system" fn(*const Reading) -> u32, _>(reading, 0x10)(reading);
+    }
+
+    #[test]
+    fn mouse_moves_become_the_right_stick() {
+        // Still: centred.
+        assert_eq!(mouse_stick(0.0, 0.0, 0.04, 3000.0, 0.25), (0.0, 0.0));
+        // The least move clears the dead zone; up is positive.
+        let (x, y) = mouse_stick(1.0, 0.0, 0.04, 3000.0, 0.25);
+        assert!(x > 0.25 && x < 0.26 && y == 0.0);
+        let (x, y) = mouse_stick(0.0, -1.0, 0.04, 3000.0, 0.25);
+        assert!(x == 0.0 && y > 0.25);
+        // 3000 counts a second (120 in 40 ms): all the way, and no further.
+        let (x, _) = mouse_stick(120.0, 0.0, 0.04, 3000.0, 0.25);
+        assert!((x - 1.0).abs() < 1e-6);
+        let (x, y) = mouse_stick(-400.0, 400.0, 0.04, 3000.0, 0.25);
+        assert!((x.hypot(y) - 1.0).abs() < 1e-6 && x < 0.0 && y < 0.0);
     }
 
     #[test]
